@@ -125,6 +125,25 @@ public class SettingsActivity extends Activity {
             }
         });
 
+        // Built before the awake row for the same awakePill reason
+        // as the rows above; shown in the Dictation section.
+        final LinearLayout bluetoothRow = toggleRow(
+                "Bluetooth microphone",
+                "Use a Bluetooth headset mic instead of the phone mic",
+                KrokoEngine.bluetoothMicEnabled(this),
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { }
+                });
+        bluetoothRow.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean now = !KrokoEngine.bluetoothMicEnabled(
+                        SettingsActivity.this);
+                Ui.prefs(SettingsActivity.this).edit()
+                        .putBoolean("bluetooth_mic", now).apply();
+                paintPill((TextView) bluetoothRow.getTag(), now);
+            }
+        });
+
         // Dictation: comfort while recording.
         content.addView(sectionHeader("Dictation"));
         final LinearLayout cuesRow = toggleRow("Recording sounds",
@@ -155,6 +174,7 @@ public class SettingsActivity extends Activity {
                 });
         content.addView(awakeRow);
         content.addView(cuesRow);
+        content.addView(bluetoothRow);
 
         // Voice engine: on-device (offline, private) or the
         // phone's built-in dictation (may use the network).

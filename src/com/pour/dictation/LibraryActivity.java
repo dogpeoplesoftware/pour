@@ -1507,6 +1507,22 @@ public class LibraryActivity extends Activity {
                 });
     }
 
+    /** Read a section back and confirm it holds exactly the expected
+     * body, in the expected folder when folderId >= 0. Filing paths
+     * must pass this before the original Bucket note leaves the
+     * Bucket, so a failed copy can never take the writing with it. */
+    private static boolean verifySection(NotesDb db, long sid,
+                                         String expectedBody,
+                                         long folderId) {
+        Section check = db.getSection(sid);
+        if (check == null) return false;
+        String body = check.body == null ? "" : check.body;
+        if (!body.equals(expectedBody == null ? "" : expectedBody)) {
+            return false;
+        }
+        return folderId < 0 || check.folderId == folderId;
+    }
+
     private static void fileAsNewSection(final Activity a, final NotesDb db,
                                         final Note n, final long projectId,
                                         final long folderId,
@@ -1525,9 +1541,20 @@ public class LibraryActivity extends Activity {
             db.moveSectionToContainer(sid, folderId,
                     db.sectionsInFolder(folderId).size());
         }
-        db.updateSectionBody(sid,
-                gone.transcript == null ? "" : gone.transcript);
-        db.delete(n.id);
+        String body = gone.transcript == null ? "" : gone.transcript;
+        db.updateSectionBody(sid, body);
+        if (!verifySection(db, sid, body, folderId)) {
+            // Copy did not land: drop the partial section, keep the
+            // original piece exactly where it was.
+            db.deleteSectionQuiet(sid);
+            Toast.makeText(a,
+                    "Couldn't file the piece. It is still in the Bucket.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        // Verified. The original goes to trash, not permanent
+        // deletion, so it stays recoverable.
+        db.trashNote(n.id);
         Project p = db.getProject(projectId);
         if (onFiled != null) onFiled.run();
         UndoBar.undo(a,
@@ -1536,11 +1563,7 @@ public class LibraryActivity extends Activity {
                 new UndoBar.Action() {
                     @Override public void run() {
                         db.deleteSectionQuiet(sid);
-                        if (gone != null) {
-                            db.insert(gone.title, gone.transcript,
-                                    gone.tags, gone.created, null,
-                                    gone.words);
-                        }
+                        db.restoreNote(gone.id);
                         if (onFiled != null) onFiled.run();
                     }
                 });
@@ -1560,7 +1583,15 @@ public class LibraryActivity extends Activity {
         final String merged = cur.isEmpty() ? add
                 : add.isEmpty() ? cur : cur + "\n\n" + add;
         db.updateSectionBody(target.id, merged);
-        db.delete(n.id);
+        if (!verifySection(db, target.id, merged, -1)) {
+            db.updateSectionBody(target.id,
+                    target.body == null ? "" : target.body);
+            Toast.makeText(a,
+                    "Couldn't file the piece. It is still in the Bucket.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        db.trashNote(n.id);
         if (onFiled != null) onFiled.run();
         UndoBar.undo(a,
                 "Added to \u201c" + target.name + "\u201d.",
@@ -1568,11 +1599,7 @@ public class LibraryActivity extends Activity {
                     @Override public void run() {
                         db.updateSectionBody(target.id,
                                 target.body == null ? "" : target.body);
-                        if (gone != null) {
-                            db.insert(gone.title, gone.transcript,
-                                    gone.tags, gone.created, null,
-                                    gone.words);
-                        }
+                        db.restoreNote(gone.id);
                         if (onFiled != null) onFiled.run();
                     }
                 });
@@ -1707,6 +1734,7 @@ public class LibraryActivity extends Activity {
                                        long folderId) {
         final List<Note> gone = new ArrayList<Note>();
         final List<Long> sids = new ArrayList<Long>();
+        int failed = 0;
         for (Note n : targets) {
             Note full = db.get(n.id);
             if (full == null) continue;
@@ -1719,14 +1747,29 @@ public class LibraryActivity extends Activity {
                 db.moveSectionToContainer(sid, folderId,
                         db.sectionsInFolder(folderId).size());
             }
-            db.updateSectionBody(sid, full.transcript == null
-                    ? "" : full.transcript);
-            db.delete(full.id);
+            String body = full.transcript == null
+                    ? "" : full.transcript;
+            db.updateSectionBody(sid, body);
+            if (!verifySection(db, sid, body, folderId)) {
+                // Keep this original in the Bucket; the rest of the
+                // batch still files.
+                db.deleteSectionQuiet(sid);
+                failed++;
+                continue;
+            }
+            db.trashNote(full.id);
             gone.add(full);
             sids.add(sid);
         }
         selected.clear();
         refresh();
+        if (failed > 0) {
+            Toast.makeText(this,
+                    failed + (failed == 1 ? " piece" : " pieces")
+                            + " could not be filed and stayed"
+                            + " in the Bucket.",
+                    Toast.LENGTH_LONG).show();
+        }
         if (gone.isEmpty()) return;
         UndoBar.undo(this,
                 "Sent " + gone.size()
@@ -1734,10 +1777,7 @@ public class LibraryActivity extends Activity {
                 new UndoBar.Action() {
                     @Override public void run() {
                         for (long sid : sids) db.deleteSectionQuiet(sid);
-                        for (Note n : gone) {
-                            db.insert(n.title, n.transcript, n.tags,
-                                    n.created, null, n.words);
-                        }
+                        for (Note n : gone) db.restoreNote(n.id);
                         refresh();
                     }
                 });
@@ -1761,10 +1801,21 @@ public class LibraryActivity extends Activity {
                 if (merged.length() > 0) merged.append("\n\n");
                 merged.append(add);
             }
-            db.delete(full.id);
             gone.add(full);
         }
         db.updateSectionBody(target.id, merged.toString());
+        if (!gone.isEmpty()
+                && !verifySection(db, target.id,
+                        merged.toString(), -1)) {
+            // Nothing was removed yet, so every original is safe.
+            db.updateSectionBody(target.id, oldBody);
+            Toast.makeText(this,
+                    "Couldn't file the pieces. They are still"
+                            + " in the Bucket.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        for (Note n : gone) db.trashNote(n.id);
         selected.clear();
         refresh();
         if (gone.isEmpty()) return;
@@ -1775,10 +1826,7 @@ public class LibraryActivity extends Activity {
                 new UndoBar.Action() {
                     @Override public void run() {
                         db.updateSectionBody(target.id, oldBody);
-                        for (Note n : gone) {
-                            db.insert(n.title, n.transcript, n.tags,
-                                    n.created, null, n.words);
-                        }
+                        for (Note n : gone) db.restoreNote(n.id);
                         refresh();
                     }
                 });

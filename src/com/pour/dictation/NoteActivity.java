@@ -366,7 +366,19 @@ public class NoteActivity extends Activity {
         prev.transcript = theirs.isEmpty() ? mine : theirs + "\n\n" + mine;
         prev.words = NotesDb.countWords(prev.transcript);
         db.update(prev);
-        db.delete(note.id);
+        Note check = db.get(prev.id);
+        if (check == null
+                || !prev.transcript.equals(check.transcript)) {
+            // Merged copy did not land: restore prev, keep this note.
+            prev.transcript = prevBody;
+            prev.words = prevWords;
+            db.update(prev);
+            Toast.makeText(this,
+                    "Couldn't merge. Both pieces are unchanged.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        db.trashNote(note.id);
         note = prev;
         titleBox.setText(note.title);
         transcriptBox.setText(note.transcript);
@@ -381,11 +393,9 @@ public class NoteActivity extends Activity {
                             db.update(p);
                         }
                         if (gone != null) {
-                            long rid = db.insert(gone.title, gone.transcript,
-                                    gone.tags, gone.created, null,
-                                    gone.words);
-                            if (rid != -1) {
-                                note = db.get(rid);
+                            db.restoreNote(gone.id);
+                            note = db.get(gone.id);
+                            if (note != null) {
                                 titleBox.setText(note.title);
                                 transcriptBox.setText(note.transcript);
                                 refreshMeta();

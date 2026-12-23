@@ -343,6 +343,17 @@ public class SectionActivity extends Activity {
             }
             db.moveSectionToContainer(newId, section.folderId, slot);
         }
+        Section check = db.getSection(newId);
+        if (check == null || !second.equals(check.body)
+                || (section.folderId >= 0
+                        && check.folderId != section.folderId)) {
+            // Part 2 did not land: remove it, original stays whole.
+            db.deleteSectionQuiet(newId);
+            Toast.makeText(this,
+                    "Couldn't split. The piece is unchanged.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         final long splitId = newId;
         final String beforeSplit = full;
         section.name = name;

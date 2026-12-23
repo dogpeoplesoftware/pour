@@ -659,7 +659,19 @@ public class KrokoEngine implements Engine {
      * Best effort: any failure just leaves the phone microphone in
      * charge. The chosen input is written to the debug log.
      */
+    /** Settings toggle, default off: phone microphone unless the
+     * writer turns Bluetooth on. Off by default so a car hands-free
+     * system is never grabbed as a call-style microphone. */
+    public static boolean bluetoothMicEnabled(Context ctx) {
+        return Ui.prefs(ctx).getBoolean("bluetooth_mic", false);
+    }
+
     private void routeBluetoothMicIfPresent(AudioRecord ar) {
+        if (!bluetoothMicEnabled(app)) {
+            DebugLog.log(app, "Kroko input: phone microphone"
+                    + " (Bluetooth microphone setting is off)");
+            return;
+        }
         try {
             AudioManager am = (AudioManager) app.getSystemService(
                     Context.AUDIO_SERVICE);

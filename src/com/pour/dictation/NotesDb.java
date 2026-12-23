@@ -555,12 +555,25 @@ public class NotesDb extends SQLiteOpenHelper {
                 new String[]{String.valueOf(id)});
     }
 
-    /** Restore a trashed section. */
+    /** Restore a trashed section. If its folder no longer exists
+     * (folder was trashed and its row removed), the section comes
+     * back loose at the top level instead of pointing at a folder
+     * that is gone, which would hide it from the loose list. */
     public void restoreSection(long id) {
+        Section s = getSection(id);
         ContentValues v = new ContentValues();
         v.putNull("deleted_at");
+        if (s != null && s.folderId >= 0
+                && getFolder(s.folderId) == null) {
+            v.putNull("folder_id");
+        }
         getWritableDatabase().update("sections", v, "_id=?",
                 new String[]{String.valueOf(id)});
+        if (s != null && s.folderId >= 0
+                && getFolder(s.folderId) == null) {
+            renumberSections(s.projectId);
+            renumberTopLevel(s.projectId);
+        }
     }
 
     /** Permanently delete a trashed note. */

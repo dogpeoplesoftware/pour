@@ -304,8 +304,8 @@ public class ProjectActivity extends Activity {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP));
 
-        // Trash bar: visible only while dragging. Drop here deletes
-        // the section or folder with undo, no confirmation.
+        // Trash bar: visible only while dragging. Drop here moves
+        // the section or folder to Trash with undo, no confirmation.
         trashBar = new LinearLayout(this);
         trashBar.setOrientation(LinearLayout.HORIZONTAL);
         trashBar.setGravity(Gravity.CENTER);
@@ -1469,10 +1469,30 @@ public class ProjectActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
-    /** Drop on the trash bar: delete the section or folder with undo,
-     * no confirmation. The gesture is deliberate. Trash means delete:
-     * a trashed folder's sections go with it (the menu's Ungroup is
-     * the non-destructive path). */
+    /** Read a moved section back: it must exist, sit in the target
+     * container, and hold its exact body. A move that fails this is
+     * rolled back by the caller, so a piece can never vanish into
+     * a folder. */
+    private boolean verifyMoved(long sectionId, long targetFolderId,
+                                String bodyBefore) {
+        Section check = db.getSection(sectionId);
+        if (check == null) return false;
+        if (check.folderId != targetFolderId) return false;
+        String body = check.body == null ? "" : check.body;
+        if (!body.equals(bodyBefore)) return false;
+        List<Section> container = targetFolderId >= 0
+                ? db.sectionsInFolder(targetFolderId)
+                : db.looseSections(projectId);
+        for (Section x : container) {
+            if (x.id == sectionId) return true;
+        }
+        return false;
+    }
+
+    /** Drop on the trash bar: move the section or folder to Trash
+     * with undo, no confirmation. Trash is recoverable; a drag never
+     * permanently deletes writing. A trashed folder's sections go
+     * with it (the menu's Ungroup is the non-destructive path). */
     private void commitTrashDrop() {
         if (drag == null) {
             endDrag();
@@ -1489,14 +1509,17 @@ public class ProjectActivity extends Activity {
             final List<Section> secs =
                     new ArrayList<Section>(db.sectionsInFolder(gone.id));
             final int folderPos = db.topLevelIndex(projectId, gone.id);
+            // Pieces go to Trash (recoverable), never permanent
+            // deletion. Only the empty folder row itself is removed;
+            // undo recreates it and moves the pieces back in.
             for (Section s : secs) {
-                db.deleteSectionQuiet(s.id);
+                db.trashSection(s.id);
             }
             db.deleteFolderRow(gone.id);
             selectedFolders.remove(gone.id);
             endDrag();
             refresh();
-            UndoBar.undo(this, "Folder deleted.",
+            UndoBar.undo(this, "Folder moved to trash.",
                     new UndoBar.Action() {
                         @Override public void run() {
                             long nid = db.insertFolder(projectId,
@@ -1504,11 +1527,8 @@ public class ProjectActivity extends Activity {
                             db.setFolderPos(nid, folderPos);
                             for (int i = 0; i < secs.size(); i++) {
                                 Section s = secs.get(i);
-                                long nsid = db.insertSection(projectId,
-                                        s.name);
-                                db.updateSectionBody(nsid,
-                                        s.body == null ? "" : s.body);
-                                db.moveSectionToContainer(nsid, nid, i);
+                                db.restoreSection(s.id);
+                                db.moveSectionToContainer(s.id, nid, i);
                             }
                             refresh();
                         }
@@ -1519,24 +1539,16 @@ public class ProjectActivity extends Activity {
                 endDrag();
                 return;
             }
-            final long folderId = gone.folderId;
-            final String name = gone.name;
-            final String body = gone.body;
-            db.deleteSectionQuiet(gone.id);
+            // To Trash, recoverable. A drag must never permanently
+            // delete writing.
+            db.trashSection(gone.id);
             selected.remove(gone.id);
             endDrag();
             refresh();
-            UndoBar.undo(this, "Piece deleted.",
+            UndoBar.undo(this, "Piece moved to trash.",
                     new UndoBar.Action() {
                         @Override public void run() {
-                            long nsid = db.insertSection(projectId, name);
-                            db.updateSectionBody(nsid,
-                                    body == null ? "" : body);
-                            if (folderId >= 0) {
-                                db.moveSectionToContainer(nsid, folderId,
-                                        db.sectionsInFolder(folderId)
-                                                .size());
-                            }
+                            db.restoreSection(gone.id);
                             refresh();
                         }
                     });
@@ -1667,7 +1679,23 @@ public class ProjectActivity extends Activity {
             endDrag();
             return;
         }
+        String bodyBefore = dragged.body == null ? "" : dragged.body;
         db.moveSectionToContainer(st.sectionId, targetFolderId, fSlot);
+        if (!verifyMoved(st.sectionId, targetFolderId, bodyBefore)) {
+            // Move did not land: put the piece back where it was.
+            db.moveSectionToContainer(st.sectionId, oldFolder,
+                    oldIndex < 0 ? Integer.MAX_VALUE : oldIndex);
+            endDrag();
+            refresh();
+            Toast.makeText(this,
+                    "Couldn't move the piece. It is back where it was.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (targetFolderId >= 0) {
+            // Show the piece landing: expand the folder.
+            db.setFolderCollapsed(targetFolderId, 0);
+        }
         endDrag();
         refresh();
         haptic(false);
@@ -1968,7 +1996,22 @@ public class ProjectActivity extends Activity {
         if (slot < 0) slot = 0;
         // No-op: already there.
         if (oldFolder == targetFolderId && oldIndex == slot) return;
+        Section before = db.getSection(s.id);
+        String bodyBefore = before == null || before.body == null
+                ? "" : before.body;
         db.moveSectionToContainer(s.id, targetFolderId, slot);
+        if (!verifyMoved(s.id, targetFolderId, bodyBefore)) {
+            db.moveSectionToContainer(s.id, oldFolder,
+                    oldIndex < 0 ? Integer.MAX_VALUE : oldIndex);
+            refresh();
+            Toast.makeText(this,
+                    "Couldn't move the piece. It is back where it was.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (targetFolderId >= 0) {
+            db.setFolderCollapsed(targetFolderId, 0);
+        }
         refresh();
         haptic(false);
         final int fOldIndex = oldIndex;
